@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PULSAR II - Thomson MO6 Tribute</title>
+    <style>
+        :root {
+            --thomson-cyan: #00ffff;
+            --thomson-magenta: #ff00ff;
+            --thomson-yellow: #ffff00;
+            --crt-bg: #111;
+        }
+
+        body {
+            background: #050505;
+            color: #eee;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            font-family: 'Courier New', Courier, monospace;
+            overflow: hidden;
+        }
+
+        .ui-header {
+            text-align: center;
+            margin-bottom: 10px;
+        }
+
+        h1 {
+            color: var(--thomson-cyan);
+            margin: 0;
+            text-shadow: 2px 2px 0px var(--thomson-magenta);
+            letter-spacing: 4px;
+        }
+
+        #game-container {
+            position: relative;
+            border: 6px solid #333;
+            background: #000;
+            box-shadow: 0 0 30px rgba(0, 255, 255, 0.1);
+        }
+
+        canvas {
+            display: block;
+            image-rendering: pixelated;
+        }
+
+        /* Effet Scanlines & CRT */
+        .crt-overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.15) 50%), 
+                        linear-gradient(90deg, rgba(255, 0, 0, 0.05), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.05));
+            background-size: 100% 3px, 3px 100%;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        .ui-footer {
+            margin-top: 15px;
+            display: flex;
+            gap: 30px;
+            font-weight: bold;
+            font-size: 1.2rem;
+        }
+
+        .stat-box {
+            padding: 5px 15px;
+            border: 2px solid #444;
+            background: #111;
+        }
+
+        #fuel-val { color: var(--thomson-yellow); }
+        #score-val { color: var(--thomson-cyan); }
+    </style>
+</head>
+<body>
+
+    <div class="ui-header">
+        <h1>PULSAR II</h1>
+        <p style="font-size: 0.8rem;">FLÈCHES : PILOTER | ESPACE : TIRER</p>
+    </div>
+
+    <div id="game-container">
+        <div class="crt-overlay"></div>
+        <canvas id="gameCanvas" width="800" height="400"></canvas>
+    </div>
+
+    <div class="ui-footer">
+        <div class="stat-box">SCORE: <span id="score-val">00000</span></div>
+        <div class="stat-box">FUEL: <span id="fuel-val">100%</span></div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreElement = document.getElementById('score-val');
+    const fuelElement = document.getElementById('fuel-val');
+
+    // --- PARAMÈTRES DE JEU ---
+    const SHIP_SPEED_Y = 7;      // Rapide verticalement
+    const SHIP_SPEED_X = 6;      // Rapide horizontalement
+    const BULLET_SPEED = 12;     // Projectiles véloces
+    const SCROLL_SPEED = 3;      // Vitesse du décor
+    
+    let score = 0;
+    let fuel = 100;
+    let gameActive = true;
+    const keys = {};
+
+    window.addEventListener('keydown', e => keys[e.code] = true);
+    window.addEventListener('keyup', e => keys[e.code] = false);
+
+    const player = {
+        x: 80, y: 180, w: 35, h: 18,
+        color: '#00ffff'
+    };
+
+    let bullets = [];
+    let enemies = [];
+    let terrain = [];
+
+    // Initialisation du terrain (génération procédurale simple)
+    function initTerrain() {
+        for(let i = 0; i < 25; i++) {
+            terrain.push(generateElement(i * 180 + 500));
+        }
+    }
+
+    function generateElement(posX) {
+        const type = Math.random() > 0.4 ? 'base' : 'fuel';
+        return {
+            x: posX,
+            y: 340,
+            w: 45,
+            h: 60,
+            type: type,
+            color: type === 'fuel' ? '#ff00ff' : '#ff0000'
+        };
+    }
+
+    function spawnEnemy() {
+        if(Math.random() < 0.025) {
+            enemies.push({
+                x: canvas.width + 50,
+                y: Math.random() * (canvas.height - 120) + 20,
+                w: 25, h: 15,
+                speed: 4 + Math.random() * 4,
+                color: '#ffff00'
+            });
+        }
+    }
+
+    function update() {
+        if(!gameActive) return;
+
+        // Contrôles Joueur (Accélérés)
+        if(keys['ArrowUp'] && player.y > 5) player.y -= SHIP_SPEED_Y;
+        if(keys['ArrowDown'] && player.y < 340) player.y += SHIP_SPEED_Y;
+        if(keys['ArrowRight'] && player.x < 500) player.x += SHIP_SPEED_X;
+        if(keys['ArrowLeft'] && player.x > 20) player.x -= SHIP_SPEED_X;
+
+        // Tir
+        if(keys['Space'] && bullets.length < 5) {
+            bullets.push({x: player.x + player.w, y: player.y + player.h/2 - 2, w: 15, h: 4});
+            keys['Space'] = false; // Semi-automatique
+        }
+
+        // Logic projectiles
+        bullets.forEach((b, index) => {
+            b.x += BULLET_SPEED;
+            if(b.x > canvas.width) bullets.splice(index, 1);
+        });
+
+        // Logic Terrain & Scrolling
+        terrain.forEach(t => {
+            t.x -= SCROLL_SPEED;
+            if(t.x < -100) {
+                // Recycle l'élément loin à droite
+                const lastX = Math.max(...terrain.map(el => el.x));
+                const newEl = generateElement(lastX + 180);
+                t.x = newEl.x;
+                t.type = newEl.type;
+                t.color = newEl.color;
+            }
+
+            // Collision Joueur / Sol
+            if(rectIntersect(player, t)) gameOver();
+
+            // Collision Bullet / Sol
+            bullets.forEach((b, bi) => {
+                if(rectIntersect(b, t)) {
+                    if(t.type === 'fuel') {
+                        fuel = Math.min(100, fuel + 25);
+                        score += 50;
+                    } else {
+                        score += 150;
+                    }
+                    t.x = -500; // Simule destruction
+                    bullets.splice(bi, 1);
+                }
+            });
+        });
+
+        // Logic Ennemis
+        spawnEnemy();
+        enemies.forEach((en, index) => {
+            en.x -= en.speed;
+            if(en.x < -50) enemies.splice(index, 1);
+            if(rectIntersect(player, en)) gameOver();
+
+            bullets.forEach((b, bi) => {
+                if(rectIntersect(b, en)) {
+                    enemies.splice(index, 1);
+                    bullets.splice(bi, 1);
+                    score += 100;
+                }
+            });
+        });
+
+        // Consommation Fuel
+        fuel -= 0.08;
+        if(fuel <= 0) gameOver("PANNE DE CARBURANT");
+
+        // UI Update
+        scoreElement.innerText = Math.floor(score).toString().padStart(5, '0');
+        fuelElement.innerText = Math.max(0, Math.floor(fuel)) + "%";
+    }
+
+    function rectIntersect(r1, r2) {
+        return !(r2.x > r1.x + r1.w || r2.x + r2.w < r1.x || r2.y > r1.y + r1.h || r2.y + r2.h < r1.y);
+    }
+
+    function draw() {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Dessin Espace (Étoiles lointaines)
+        ctx.fillStyle = '#fff';
+        for(let i=0; i<10; i++) {
+            ctx.fillRect((Date.now()/20 + i*100) % 800, (i*47)%400, 2, 2);
+        }
+
+        // Dessin Terrain
+        terrain.forEach(t => {
+            ctx.fillStyle = t.color;
+            ctx.fillRect(t.x, t.y, t.w, t.h);
+            ctx.strokeStyle = '#fff';
+            ctx.strokeRect(t.x, t.y, t.w, t.h);
+            
+            ctx.fillStyle = '#fff';
+            ctx.font = '9px monospace';
+            ctx.fillText(t.type.toUpperCase(), t.x + 2, t.y - 5);
+        });
+
+        // Dessin Joueur + Flamme
+        if(gameActive) {
+            // Flamme aléatoire
+            ctx.fillStyle = Math.random() > 0.5 ? '#ff6600' : '#ffcc00';
+            ctx.fillRect(player.x - 12, player.y + 4, 12, 10);
+
+            ctx.fillStyle = player.color;
+            ctx.beginPath();
+            ctx.moveTo(player.x, player.y);
+            ctx.lineTo(player.x + player.w, player.y + player.h/2);
+            ctx.lineTo(player.x, player.y + player.h);
+            ctx.fill();
+            // Ligne cockpit
+            ctx.strokeStyle = '#000';
+            ctx.strokeRect(player.x + 10, player.y + 5, 10, 5);
+        }
+
+        // Dessin Ennemis
+        enemies.forEach(en => {
+            ctx.fillStyle = en.color;
+            ctx.fillRect(en.x, en.y, en.w, en.h);
+            ctx.fillStyle = '#000';
+            ctx.fillRect(en.x + 5, en.y + 5, 5, 5);
+        });
+
+        // Dessin Balles
+        ctx.fillStyle = '#ffffff';
+        bullets.forEach(b => ctx.fillRect(b.x, b.y, b.w, b.h));
+    }
+
+    function gameOver(msg = "CRASH !") {
+        gameActive = false;
+        setTimeout(() => {
+            alert(msg + "\nSCORE FINAL : " + Math.floor(score));
+            location.reload();
+        }, 10);
+    }
+
+    function gameLoop() {
+        update();
+        draw();
+        requestAnimationFrame(gameLoop);
+    }
+
+    initTerrain();
+    gameLoop();
+</script>
+</body>
+</html>
